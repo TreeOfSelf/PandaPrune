@@ -144,7 +144,7 @@ public abstract class BlenderMixin implements DiffBlender {
 				double weight = 1.0 / (distance * distance * distance * distance);
 				float delta = deltas[i];
 				double range = ranges[i];
-				double alpha = Mth.clamp(distance / (range + 1), 0.0, 1.0);
+				double alpha = Math.clamp(distance / (range + 1), 0.0, 1.0);
 				alpha = 3.0 * alpha * alpha - 2.0 * alpha * alpha * alpha;
 				weightedDeltas += delta * (1.0 - alpha) * weight;
 				totalWeight += weight;
@@ -272,20 +272,20 @@ public abstract class BlenderMixin implements DiffBlender {
 			cir.setReturnValue(noiseValue);
 			return;
 		}
-		double alpha = Mth.clamp(closest / 3.0, 0.0, 1.0);
+		double alpha = Math.clamp(closest / 3.0, 0.0, 1.0);
 		double pull = (1.0 - alpha) * (weightedMismatch / totalWeight);
 		cir.setReturnValue((float) Mth.lerp(pull, noiseValue, weightedDensities / totalWeight));
 	}
 
 	@Unique
 	private static double pandaprune$terrainDiffers(float smoothedDelta) {
-		return Float.isNaN(smoothedDelta) ? 1.0 : Mth.clamp(Math.abs(smoothedDelta) / 2.0, 0.0, 1.0);
+		return Float.isNaN(smoothedDelta) ? 1.0 : Math.clamp(Math.abs(smoothedDelta) / 2.0, 0.0, 1.0);
 	}
 
 	@Unique
 	private static double pandaprune$mismatch(float oldDensity, float freshDensity) {
 		if (freshDensity == Float.MAX_VALUE) return 1.0;
-		return Mth.clamp(Math.abs(oldDensity - freshDensity) / DENSITY_MISMATCH, 0.0, 1.0);
+		return Math.clamp(Math.abs(oldDensity - freshDensity) / DENSITY_MISMATCH, 0.0, 1.0);
 	}
 
 	@Inject(method = "blendBiome", at = @At("HEAD"), cancellable = true)
@@ -323,7 +323,7 @@ public abstract class BlenderMixin implements DiffBlender {
 			return;
 		}
 		float shift = SHIFT_NOISE.get(quartX, 0.0, quartZ) * 12.0F;
-		float alpha = Mth.clamp(((float) closest + shift) / (HEIGHT_RANGE_CELLS + 1), 0.0F, 1.0F);
+		float alpha = Math.clamp(((float) closest + shift) / (HEIGHT_RANGE_CELLS + 1), 0.0F, 1.0F);
 		cir.setReturnValue(alpha > 0.5F ? null : closestOld);
 	}
 

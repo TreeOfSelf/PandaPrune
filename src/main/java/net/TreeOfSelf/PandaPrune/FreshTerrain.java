@@ -13,10 +13,13 @@ import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.core.Holder;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.BiomeResolver;
-import net.minecraft.world.level.biome.Climate;
+import net.minecraft.util.context.ContextMap;
+import net.minecraft.world.level.biome.CachedChunkBiomeResolver;
+import net.minecraft.world.level.biome.NoiseBiomeChunk;
+import net.minecraft.world.level.biome.NoiseBiomeResolver;
+import net.minecraft.world.level.chunk.CarvingMask;
+import net.minecraft.world.level.levelgen.ChunkTerrainBuilder;
 import net.minecraft.world.level.levelgen.densityfunction.DensityBufferPool;
-import net.minecraft.world.level.levelgen.densityfunction.SamplerContext;
 import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.chunk.ProtoChunk;
 import net.minecraft.world.level.chunk.UpgradeData;
@@ -91,43 +94,40 @@ public final class FreshTerrain {
 
 		long t0 = System.nanoTime();
 		ProtoChunk chunk = new ProtoChunk(pos, UpgradeData.EMPTY, level, level.palettedContainerFactory(), null);
-		((ChunkGeneratorInvoker) generator).pandaprune$doCreateBiomes(Blender.empty(), randomState, chunk);
+		((ChunkGeneratorInvoker) generator).pandaprune$doCreateNoiseBiomes(Blender.empty(), randomState, chunk, level.palettedContainerFactory());
+		NoiseBiomeChunk own = chunk.getNoiseBiomeChunk();
+		NoiseBiomeResolver uncached = generator.getBiomeSource().createUncachedResolver(randomState);
+		int minQuartX = QuartPos.fromBlock(pos.getMinBlockX());
+		int minQuartZ = QuartPos.fromBlock(pos.getMinBlockZ());
+		// The block biomes look one quart past the chunk, where the neighbours' noise biomes would be
+		NoiseBiomeResolver noiseBiomes = (quartX, quartY, quartZ) -> {
+			if (quartX >= minQuartX && quartX < minQuartX + 4 && quartZ >= minQuartZ && quartZ < minQuartZ + 4) return own.getNoiseBiome(quartX, quartY, quartZ);
+			return uncached.getNoiseBiome(quartX, quartY, quartZ);
+		};
+		chunk.fillBiomes(new CachedChunkBiomeResolver(chunk, noiseBiomes, BiomeManager.obfuscateSeed(randomState.seed())));
 		chunk.setPersistedStatus(ChunkStatus.BIOMES);
 		long t1 = System.nanoTime();
 
 		DensityBufferPool pool = randomState.acquireDensityBufferPool();
 		long t2, t3, t4;
 		try {
-			Climate.Sampler climate = randomState.createClimateSampler(SamplerContext.builder().enableCaches().useBufferArena(pool).build());
-			int minQuartX = QuartPos.fromBlock(pos.getMinBlockX()) - 1;
-			int minQuartY = QuartPos.fromBlock(chunk.getMinY());
-			int minQuartZ = QuartPos.fromBlock(pos.getMinBlockZ()) - 1;
-			int quartsY = QuartPos.fromBlock(chunk.getHeight());
-			BiomeResolver around = generator.getBiomeSource().createResolverForChunk(climate, minQuartX, minQuartY, minQuartZ, 6, quartsY, 6);
-			Set<Holder<Biome>> possibleBiomes = new HashSet<>();
-			for (int qx = 0; qx < 6; qx++) {
-				for (int qz = 0; qz < 6; qz++) {
-					for (int qy = 0; qy < quartsY; qy++) possibleBiomes.add(around.getNoiseBiome(minQuartX + qx, minQuartY + qy, minQuartZ + qz));
-				}
-			}
-			BiomeResolver uncached = generator.getBiomeSource().createUncachedResolver(randomState);
-			BiomeResolver biomes = (quartX, quartY, quartZ) -> {
-				if (quartX > minQuartX && quartX < minQuartX + 5 && quartZ > minQuartZ && quartZ < minQuartZ + 5) return chunk.getNoiseBiome(quartX, quartY, quartZ);
-				if (quartX >= minQuartX && quartX < minQuartX + 6 && quartZ >= minQuartZ && quartZ < minQuartZ + 6 && quartY >= minQuartY && quartY < minQuartY + quartsY) {
-					return around.getNoiseBiome(quartX, quartY, quartZ);
-				}
-				return uncached.getNoiseBiome(quartX, quartY, quartZ);
-			};
-			BiomeManager biomeManager = level.getBiomeManager().withDifferentSource(biomes);
-
+			Set<Holder<Biome>> possibleBiomes = chunk.collectBiomesInPalette(new HashSet<>());
 			NoiseSettings noiseSettings = settings.noiseSettings().clampToHeightAccessor(chunk.getHeightAccessorForGeneration());
 			DensityVolume volume = new DensityVolume(16, noiseSettings.height(), 16, pos.getMinBlockX(), noiseSettings.minY(), pos.getMinBlockZ());
-			try (NoiseChunk noiseChunk = new NoiseChunk(randomState, null, settings, invoker.pandaprune$globalFluidPicker().get(), Blender.empty(), volume)) {
-				invoker.pandaprune$doFill(noiseChunk, chunk);
+			try (NoiseChunk noiseChunk = invoker.pandaprune$createNoiseChunk(randomState, volume, ContextMap.EMPTY)) {
+				CarvingMask carvingMask = null;
+				if (CARVERS) {
+					NoiseBiomeResolver carverBiomes = generator.getBiomeSource().createResolver(settings.noiseRouter().createClimateSampler(noiseChunk.cachingSamplers()));
+					carvingMask = invoker.pandaprune$generateCarvingMask(chunk, Blender.empty(), randomState, null, carverBiomes,
+						chunk.getHeightAccessorForGeneration(), randomState.verticalAnchors());
+				}
 				t2 = System.nanoTime();
-				invoker.pandaprune$buildSurface(chunk, noiseChunk, randomState, biomeManager, possibleBiomes, materialRule);
+				new ChunkTerrainBuilder(randomState, noiseChunk.cachingSamplers(), noiseChunk.volumeWithBlocks(), materialRule, chunk, possibleBiomes)
+					.fillChunk(chunk, noiseChunk, carvingMask);
 				t3 = System.nanoTime();
-				if (CARVERS) invoker.pandaprune$generateCarvers(chunk, Blender.empty(), noiseChunk, randomState, biomeManager, null, materialRule);
+				Heightmap.primeHeightmaps(chunk, ChunkStatus.FINAL_HEIGHTMAPS);
+				Heightmap.copyHeightmap(chunk, Heightmap.Types.WORLD_SURFACE, Heightmap.Types.WORLD_SURFACE_WG);
+				Heightmap.copyHeightmap(chunk, Heightmap.Types.OCEAN_FLOOR, Heightmap.Types.OCEAN_FLOOR_WG);
 			}
 			t4 = System.nanoTime();
 		} finally {
